@@ -5,17 +5,18 @@
        user only - no admin needed).
     2. Makes a private build environment in .\build\venv (nothing on the PC
        is changed).
-    3. Installs shapely, ezdxf, fonttools, pillow, pywebview, pyarmor and
-       pyinstaller there.
+    3. Installs shapely, ezdxf, fonttools, pillow, pyarmor and pyinstaller
+       (each on its own, with a retry, so one hiccup can't stop the rest).
     4. Downloads the fonts used to cut the lettering and packs them inside.
     5. Obfuscates the code with PyArmor, then packs everything into ONE file:
        .\Sign Maker\sign_maker.exe
     6. Tests the exe, then (unless you pass -KeepSource) DELETES the source
        files here (sign_maker.py, the .ps1 and the .bat), leaving only the
        finished program.
-  Double-clicking the exe opens the designer in its own window. The exe hosts
-  the page itself on 127.0.0.1 on a free port and serves it from memory - no
-  copy is written to disk, and nothing is fetched from the internet.
+  Double-clicking the exe opens the designer in a clean app window (Microsoft
+  Edge or Chrome in app mode - both already on Windows). The exe hosts the page
+  itself on 127.0.0.1 on a free port and serves it from memory - no copy on
+  disk, nothing fetched from the internet, and no heavy GUI packages to install.
   Run by double-clicking "Build EXE.bat".
 #>
 param(
@@ -93,12 +94,25 @@ if (-not (Test-Path $VPy)) {
 
 # ---------------------------------------------------------------- 3. libraries
 Say "Installing build libraries (first time takes a minute)"
-& $VPy -m pip install --upgrade pip --disable-pip-version-check -q
-& $VPy -m pip install --disable-pip-version-check -q --only-binary=:all: "shapely>=2.0" ezdxf fonttools pillow "pywebview>=5.0" "pyinstaller>=6.0"
-if ($LASTEXITCODE -ne 0) { Fail "Library install failed. Check the internet connection and try again." }
-$HasArmor = $false
-& $VPy -m pip install --disable-pip-version-check -q pyarmor 2>$null
-if ($LASTEXITCODE -eq 0) { $HasArmor = $true } else { Write-Host "PyArmor unavailable; the exe will still be compiled bytecode, just without the extra obfuscation layer." -ForegroundColor Yellow }
+& $VPy -m pip install --upgrade pip setuptools wheel --disable-pip-version-check -q 2>$null
+
+function Pip-One([string]$pkg) {
+    # prefer a prebuilt wheel; if that is unavailable, allow a source build; retry once
+    foreach ($attempt in 1..2) {
+        & $VPy -m pip install --disable-pip-version-check --prefer-binary -q $pkg
+        if ($LASTEXITCODE -eq 0) { return $true }
+        Start-Sleep -Seconds 2
+    }
+    & $VPy -m pip install --disable-pip-version-check -q $pkg      # last try, no binary preference
+    return ($LASTEXITCODE -eq 0)
+}
+
+foreach ($pkg in @("shapely>=2.0", "ezdxf", "fonttools", "pillow", "pyinstaller>=6.0")) {
+    Write-Host "  $pkg"
+    if (-not (Pip-One $pkg)) { Fail "Could not install $pkg. Check the internet connection and run again." }
+}
+$HasArmor = Pip-One "pyarmor"
+if (-not $HasArmor) { Write-Host "PyArmor unavailable; the exe will still be compiled bytecode, just without the extra obfuscation layer." -ForegroundColor Yellow }
 
 # ---------------------------------------------------------------- 4. fonts (for cutting the lettering)
 Say "Downloading the lettering fonts to pack inside the exe"
@@ -126,7 +140,6 @@ function Build-Exe([string]$SourcePy, [string[]]$Extra) {
         "--name", "sign_maker", "--icon", $Ico,
         "--distpath", $ExeDir, "--workpath", $Work, "--specpath", $Build,
         "--add-data", "$Fonts;fonts",
-        "--collect-all", "webview", "--collect-all", "clr_loader", "--collect-all", "pythonnet", "--hidden-import", "clr",
         "--collect-all", "shapely", "--collect-data", "ezdxf", "--collect-submodules", "ezdxf",
         "--hidden-import", "fontTools.ttLib.woff2", "--collect-submodules", "fontTools.ttLib.tables",
         "--exclude-module", "tkinter", "--exclude-module", "matplotlib", "--exclude-module", "PyQt5", "--exclude-module", "pytest"

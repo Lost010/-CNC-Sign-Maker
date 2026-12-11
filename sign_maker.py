@@ -1309,58 +1309,62 @@ def _free_server(data):
     return httpd, httpd.server_address[1]
 
 
-class DesignerApi:
-    """Functions the page can call (saving files from the window)."""
-    def __init__(self):
-        self.window = None
+def _old_ui_temp_sweep():
+    import tempfile, shutil, time
+    for d in Path(tempfile.gettempdir()).glob("sign_maker_ui_*"):
+        try:
+            if time.time() - d.stat().st_mtime > 3600:
+                shutil.rmtree(d, ignore_errors=True)
+        except Exception:
+            pass
 
-    def save_file(self, name, b64):
-        import base64, webview
-        out = default_out(); out.mkdir(parents=True, exist_ok=True)
-        dialog = getattr(webview, "FileDialog", None)
-        kind = dialog.SAVE if dialog else webview.SAVE_DIALOG
-        res = self.window.create_file_dialog(kind, directory=str(out), save_filename=name)
-        if not res:
-            return ""
-        path = res if isinstance(res, str) else res[0]
-        Path(path).write_bytes(base64.b64decode(b64))
-        return path
 
-    def open_folder(self, path=""):
-        target = Path(path).parent if path else default_out()
-        if sys.platform.startswith("win"):
-            os.startfile(str(target))
-        return True
+def _app_browser():
+    """A Chromium browser that supports --app mode (a clean window, no address bar).
+    Edge ships with Windows 10/11; Chrome is used if present. Returns a path or None."""
+    import shutil
+    cands = []
+    if sys.platform.startswith("win"):
+        for base in (os.environ.get("ProgramFiles", ""), os.environ.get("ProgramFiles(x86)", ""),
+                     os.environ.get("LOCALAPPDATA", "")):
+            if base:
+                cands.append(os.path.join(base, "Microsoft", "Edge", "Application", "msedge.exe"))
+                cands.append(os.path.join(base, "Google", "Chrome", "Application", "chrome.exe"))
+    for name in ("msedge", "chrome", "chromium", "google-chrome", "brave", "chromium-browser"):
+        w = shutil.which(name)
+        if w:
+            cands.append(w)
+    for c in cands:
+        if c and os.path.exists(c):
+            return c
+    return None
 
 
 def run_gui():
+    """Open the designer in a clean app window. The exe serves the page from
+    memory on 127.0.0.1 and points a Chromium app window at it -- no extra
+    packages, no page file on disk."""
+    import tempfile, shutil, subprocess
     if HTML_TEMPLATE.startswith("__"):
         sys.exit("This copy has no designer page bundled. Rebuild with build.py.")
-    httpd, port = _free_server(HTML_TEMPLATE)              # page lives only in memory, served on localhost
+    _old_ui_temp_sweep()
+    httpd, port = _free_server(HTML_TEMPLATE)
     url = f"http://127.0.0.1:{port}/"
+    browser = _app_browser()
+    profile = Path(tempfile.mkdtemp(prefix="sign_maker_ui_"))   # browser's own cache, not the page
     try:
-        try:
-            import webview
-        except ImportError:
-            if getattr(sys, "frozen", False):
-                webview = None
-            else:
-                subprocess.call([sys.executable, "-m", "pip", "install", "-q", "pywebview"])
-                try:
-                    import webview
-                except ImportError:
-                    webview = None
-        if webview is not None:
-            api = DesignerApi()
-            win = webview.create_window("Sign Maker", url=url, js_api=api,
-                                        width=1360, height=900, min_size=(760, 560))
-            api.window = win
+        if browser:
             try:
-                webview.start(private_mode=True)
+                proc = subprocess.Popen([
+                    browser, f"--app={url}", f"--user-data-dir={profile}",
+                    "--no-first-run", "--no-default-browser-check", "--new-window",
+                    "--window-size=1360,900", "--disable-features=Translate,DefaultBrowserPromptCard",
+                ])
+                proc.wait()                     # stays open until the window is closed
                 return
             except Exception as e:
-                print("Window could not open:", e)
-        # fallback: the normal web browser, pointed at the same localhost page
+                print("App window could not open:", e)
+        # fallback: the default web browser (a normal tab)
         import webbrowser
         webbrowser.open(url)
         msg = "The designer opened in your web browser.\n\nClick OK when you are finished to close Sign Maker."
@@ -1373,7 +1377,8 @@ def run_gui():
             except EOFError:
                 pass
     finally:
-        httpd.shutdown()                                   # stop the server; nothing was written to disk
+        httpd.shutdown()
+        shutil.rmtree(profile, ignore_errors=True)   # remove the browser cache; the page was never on disk
 
 
 def attach_console():
